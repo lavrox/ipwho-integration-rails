@@ -93,7 +93,7 @@ class RailsAppTest < Minitest::Test
   end
 
   def test_a_live_controllers_refusal_is_private_before_it_is_sent
-    { "/live" => 403, "/live-redirect" => 302 }.each do |path, status|
+    { "/live" => 403, "/live-own" => 451 }.each do |path, status|
       response = get(path)
       assert_equal [status, "private, no-store"], [response.status, response["Cache-Control"]], path
       refute_includes response.body, "secret"

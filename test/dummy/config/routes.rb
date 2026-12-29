@@ -17,7 +17,7 @@ Rails.application.routes.draw do
   get "/strict" => "strict#index"
   get "/api" => "api#index"
   get "/live" => "live#index"
-  get "/live-redirect" => "live_redirect#index"
+  get "/live-own" => "live_own_refusal#index"
   get "/cached" => "cached#index"
   get "/cached-refusal" => "cached_refusal#index"
   get "/late-rule" => "late_rule#index"

@@ -86,7 +86,7 @@ For the whole app, put the line in `ApplicationController`. A `with:` that sends
 - Requests answered by middleware never reach a controller: for example a Warden (Devise) failure app, OmniAuth's request phase, a mounted engine or Rack app, Action Cable, and files in `public/`.
 - Controllers that don't inherit from the one with the rule, including other gems' controllers.
 
-A refused `ActionController::Live` action or WebSocket upgrade handled by a controller is refused before the action starts; a stream that is already open is not checked again.
+A refused `ActionController::Live` action or WebSocket upgrade handled by a controller is refused before the action starts; a stream that is already open is not checked again. In a `Live` controller, have `with:` use `render`: Rails' `redirect_to` there can send the headers before the redirect status is set.
 
 ## When there is no answer
 

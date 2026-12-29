@@ -285,11 +285,14 @@ class ClientTest < Minitest::Test
   def test_when_no_thread_can_be_started_the_request_goes_on_and_no_slot_is_lost
     subject = client(timeout: 0.2)
     errors = nil
+    threads = Thread.singleton_class
+    threads.alias_method(:real_new, :new) # Thread has a "new" of its own
     begin
-      Thread.define_singleton_method(:new) { |*, &_| raise ThreadError, "can't create Thread" }
+      threads.define_method(:new) { |*, &_| raise ThreadError, "can't create Thread" }
       errors = (1..150).map { |i| subject.lookup("91.0.3.#{i}").error }
     ensure
-      Thread.singleton_class.send(:remove_method, :new)
+      threads.alias_method(:new, :real_new)
+      threads.remove_method(:real_new)
     end
     assert_equal ["network_error"], errors.uniq
     assert_equal "DE", subject.lookup("91.0.0.1").country_code

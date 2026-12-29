@@ -129,8 +129,8 @@ class LiveController < StreamingController
   end
 end
 
-class LiveRedirectController < StreamingController
-  block_countries "DE", with: -> { redirect_to "/" }
+class LiveOwnRefusalController < StreamingController
+  block_countries "DE", with: -> { render plain: "not here", status: 451 }
 
   def index = render(plain: "secret")
 end
