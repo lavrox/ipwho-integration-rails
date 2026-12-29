@@ -1,0 +1,104 @@
+# frozen_string_literal: true
+
+module Ipwho
+  # Looks up each request's visitor. It never fails the request for a failed
+  # lookup. The railtie adds it to a Rails app; read the result with
+  # +request.ipwho+.
+  class Middleware
+    ENV_KEY = "ipwho.info"
+
+    # +client_ip+ and +skip+ are called with the ActionDispatch::Request. The
+    # other options are those of Ipwho::Client.
+    def initialize(app, client_ip: nil, skip: nil, **options)
+      { client_ip: client_ip, skip: skip }.each do |name, hook|
+        raise ConfigurationError, "ipwho: #{name} must respond to call" unless hook.nil? || hook.respond_to?(:call)
+      end
+      @app = app
+      @client_ip = client_ip
+      @skip = skip
+      @client = Client.new(**options)
+      @proxies = nil
+      # Not an error yet: see Client#initialize.
+      ::Rails.logger&.warn(Client::MISSING_KEY) if @client.key_missing?
+    end
+
+    def call(env)
+      env[ENV_KEY] = look_up(ActionDispatch::Request.new(env))
+      @app.call(env)
+    end
+
+    private
+
+    def look_up(request)
+      return Info.none("skipped") if @skip&.call(request)
+
+      ip, header_ignored = @client_ip ? [@client_ip.call(request), false] : address(request)
+      info = @client.lookup(ip)
+      check_proxies(request, info, header_ignored)
+      info
+    end
+
+    # Rails' request.remote_ip, when the connection comes from a trusted proxy.
+    #
+    # remote_ip takes X-Forwarded-For before the connection's own address, so
+    # with no proxy in front, any visitor could choose it. A connection from a
+    # public address that is not a trusted proxy is therefore the visitor, and
+    # what it says in a header is not used.
+    def address(request)
+      peer = request.get_header("REMOTE_ADDR").to_s.split(/[,\s]+/).last
+      return [peer, true] unless peer.nil? || trusted_proxy?(peer)
+
+      [remote_ip(request), false]
+    end
+
+    # request.remote_ip raises when Client-Ip and the forwarding header disagree,
+    # which any visitor can bring about. Giving no address then would let them
+    # become "unknown" and pass the country rules, so Rails is asked again
+    # without that check: it reads the forwarding header, which your proxy
+    # writes, before Client-Ip.
+    def remote_ip(request)
+      begin
+        return request.remote_ip
+      rescue ActionDispatch::RemoteIp::IpSpoofAttackError
+        # Handled below, so that on_error is not called with this error in hand.
+      end
+      @client.warn_once("conflicting_forwarding_headers",
+                        "Client-Ip and the forwarding header of a request disagree. " \
+                        "If your proxy does not set Client-Ip, have it remove the header.")
+      proxies = configured_proxies
+      proxies = ActionDispatch::RemoteIp::TRUSTED_PROXIES if proxies.blank?
+      ActionDispatch::RemoteIp::GetIp.new(request, false, proxies).to_s
+    end
+
+    def trusted_proxy?(peer)
+      address = IPAddr.new(peer)
+      address = address.native if address.ipv4_mapped?
+      # Private and local ranges, which no visitor on the internet can connect
+      # from, and whatever config.action_dispatch.trusted_proxies adds.
+      @proxies ||= ActionDispatch::RemoteIp::TRUSTED_PROXIES + Array(configured_proxies)
+      @proxies.any? { |proxy| proxy === address.to_s }
+    rescue ArgumentError # not an address
+      false
+    end
+
+    def configured_proxies
+      ::Rails.application&.config&.action_dispatch&.trusted_proxies
+    end
+
+    # A wrong proxy setting usually means no visitor's country is ever right.
+    def check_proxies(request, info, header_ignored)
+      return unless request.get_header("HTTP_X_FORWARDED_FOR")
+
+      if info.error == "no_public_ip"
+        @client.warn_once("no_public_ip",
+                          "no public address for a forwarded request. " \
+                          "Check config.action_dispatch.trusted_proxies or config.ipwho.client_ip.")
+      elsif header_ignored
+        @client.warn_once("untrusted_forwarded_header",
+                          "ignored X-Forwarded-For on a request that did not come from a trusted proxy. " \
+                          "If your proxy or CDN connects from a public address, " \
+                          "add it to config.action_dispatch.trusted_proxies.")
+      end
+    end
+  end
+end
