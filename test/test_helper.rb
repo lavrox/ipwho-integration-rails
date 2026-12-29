@@ -108,6 +108,49 @@ class SilentController < ActionController::Base
   def index = render(plain: "secret")
 end
 
+# A streaming controller that gives the server time to send the headers as soon
+# as they are committed.
+class StreamingController < ActionController::Base
+  include ActionController::Live
+
+  def response_body=(body)
+    super
+    sleep 0.1
+  end
+end
+
+class LiveController < StreamingController
+  block_countries "DE"
+
+  def index
+    response.stream.write("secret")
+  ensure
+    response.stream.close
+  end
+end
+
+class LiveRedirectController < StreamingController
+  block_countries "DE", with: -> { redirect_to "/" }
+
+  def index = render(plain: "secret")
+end
+
+class CachedController < ActionController::Base
+  before_action { expires_in 1.hour, public: true }
+  block_countries "DE"
+
+  def index = render(plain: "secret")
+end
+
+class CachedRefusalController < ActionController::Base
+  block_countries "DE", with: lambda {
+    expires_in 1.hour, public: true
+    render plain: "not here", status: 403
+  }
+
+  def index = render(plain: "secret")
+end
+
 class BrokenController < ActionController::Base
   block_countries "DE", with: -> { raise "view missing" }
 

@@ -16,6 +16,10 @@ Rails.application.routes.draw do
   get "/au" => "au#index"
   get "/strict" => "strict#index"
   get "/api" => "api#index"
+  get "/live" => "live#index"
+  get "/live-redirect" => "live_redirect#index"
+  get "/cached" => "cached#index"
+  get "/cached-refusal" => "cached_refusal#index"
   get "/late-rule" => "late_rule#index"
   get "/first-rule" => "first_rule#index"
 end

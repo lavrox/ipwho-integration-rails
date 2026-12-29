@@ -6,6 +6,11 @@ module Ipwho
   # +request.ipwho+.
   class Middleware
     ENV_KEY = "ipwho.info"
+    # Stands for a forwarded entry that is not an address. No proxy has it, so
+    # Rails stops there, and it is never looked up.
+    UNREADABLE = "0.0.0.0"
+    PROBE = "192.0.2.77"
+    private_constant :UNREADABLE, :PROBE
 
     # +client_ip+ and +skip+ are called with the ActionDispatch::Request. The
     # other options are those of Ipwho::Client.
@@ -51,21 +56,61 @@ module Ipwho
       [remote_ip(request), false]
     end
 
-    # Rails' request.remote_ip, except when a request has more than one kind of
-    # forwarding header. A visitor can add one next to the one your proxy
-    # writes; Rails then raises, or in some releases believes the visitor. So
-    # that neither happens here, X-Forwarded-For is the one read.
+    # Rails' request.remote_ip, given the same headers, except in two cases
+    # where it can return what the visitor wrote. Then it is asked about a copy
+    # of the request with those headers put right.
+    #
+    # An entry it can't read, one with a port for example, is dropped by Rails,
+    # which then takes the entry before it. And a visitor can add a second kind
+    # of forwarding header next to the one your proxy writes; Rails then raises,
+    # or in some releases believes the visitor. X-Forwarded-For is the one read.
     def remote_ip(request)
       forwarded_for, forwarded, client_ip =
         request.env.values_at("HTTP_X_FORWARDED_FOR", "HTTP_FORWARDED", "HTTP_CLIENT_IP")
-      return request.remote_ip unless (forwarded_for && (forwarded || client_ip)) || (forwarded && client_ip)
+      several = (forwarded_for && (forwarded || client_ip)) || (forwarded && client_ip)
+      warn_several if several
+      warn_forwarded_not_read if forwarded && !forwarded_for && !reads_forwarded?
 
-      @client.warn_once("several_forwarding_headers",
-                        "a request has more than one kind of forwarding header, so only X-Forwarded-For " \
-                        "(or Forwarded, without one) was read. Have your proxy remove the ones it does not write.")
-      kept = request.env.except("HTTP_CLIENT_IP", *("HTTP_FORWARDED" if forwarded_for))
+      chain = forwarded_chain(forwarded_for, forwarded)
+      readable = chain&.map { |entry| Address.bare(entry) || UNREADABLE }
+      return request.remote_ip unless several || readable != chain
+
+      kept = request.env.except("HTTP_X_FORWARDED_FOR", "HTTP_FORWARDED", "HTTP_CLIENT_IP")
+      kept["HTTP_X_FORWARDED_FOR"] = readable.join(", ") if readable
       proxies = configured_proxies.presence || ActionDispatch::RemoteIp::TRUSTED_PROXIES
       ActionDispatch::RemoteIp::GetIp.new(ActionDispatch::Request.new(kept), false, proxies).to_s
+    end
+
+    # The addresses Rails would read: X-Forwarded-For, or without one, on the
+    # releases that read it, the "for" values of Forwarded.
+    def forwarded_chain(forwarded_for, forwarded)
+      return forwarded_for.split(/[,\s]+/).reject(&:empty?) if forwarded_for
+      return unless forwarded && reads_forwarded?
+
+      Rack::Utils.forwarded_values(forwarded)&.[](:for)
+    end
+
+    # Rails 8.1 reads Forwarded and 8.0 does not. Rails is asked, rather than
+    # its version checked, because Rack has a setting for this too.
+    def reads_forwarded?
+      return @reads_forwarded unless @reads_forwarded.nil?
+
+      probe = ActionDispatch::Request.new("HTTP_FORWARDED" => "for=#{PROBE}")
+      @reads_forwarded = ActionDispatch::RemoteIp::GetIp.new(probe, false, []).to_s == PROBE
+    end
+
+    def warn_several
+      read = reads_forwarded? ? "X-Forwarded-For (or Forwarded, without one)" : "X-Forwarded-For"
+      @client.warn_once("several_forwarding_headers",
+                        "a request has more than one kind of forwarding header, so only #{read} " \
+                        "was read. Have your proxy remove the ones it does not write.")
+    end
+
+    def warn_forwarded_not_read
+      @client.warn_once("forwarded_header_not_read",
+                        "a request has a Forwarded header and no X-Forwarded-For. Rails here does not " \
+                        "read Forwarded, so the visitor's address was not taken from it. " \
+                        "Have your proxy write X-Forwarded-For.")
     end
 
     def trusted_proxy?(peer)
@@ -85,7 +130,7 @@ module Ipwho
 
     # A wrong proxy setting usually means no visitor's country is ever right.
     def check_proxies(request, info, header_ignored)
-      return unless request.get_header("HTTP_X_FORWARDED_FOR")
+      return unless request.get_header("HTTP_X_FORWARDED_FOR") || request.get_header("HTTP_FORWARDED")
 
       if info.error == "no_public_ip"
         @client.warn_once("no_public_ip",
@@ -93,7 +138,7 @@ module Ipwho
                           "Check config.action_dispatch.trusted_proxies or config.ipwho.client_ip.")
       elsif header_ignored
         @client.warn_once("untrusted_forwarded_header",
-                          "ignored X-Forwarded-For on a request that did not come from a trusted proxy. " \
+                          "ignored a forwarding header on a request that did not come from a trusted proxy. " \
                           "If your proxy or CDN connects from a public address, " \
                           "add it to config.action_dispatch.trusted_proxies.")
       end

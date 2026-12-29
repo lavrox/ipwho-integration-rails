@@ -12,8 +12,9 @@ module Ipwho
       ::/128 ::1/128 64:ff9b::/96 2001:db8::/32 fc00::/7 fe80::/10 ff00::/8
     ].map { |range| IPAddr.new(range) }.freeze
 
-    # The public address in +value+ as an IPAddr, or nil.
-    def self.public_ip(value)
+    # The address in +value+ without a port, brackets or zone ID, or nil if it
+    # is not one address.
+    def self.bare(value)
       ip = value.to_s.strip
       # Some load balancers add a port: 203.0.113.7:5555 or [2001:db8::1]:5555.
       if ip.start_with?("[")
@@ -25,14 +26,21 @@ module Ipwho
       ip = ip.split("%", 2).first.to_s # zone ID
       return nil unless ip.match?(/\A[\h:.]+\z/) # IPAddr would also take "1.2.3.0/24"
 
+      IPAddr.new(ip)
+      ip
+    rescue ArgumentError # not an address
+      nil
+    end
+
+    # The public address in +value+ as an IPAddr, or nil.
+    def self.public_ip(value)
+      ip = bare(value) or return nil
       address = IPAddr.new(ip)
       # An IPv4 address written as IPv6, in any spelling, is looked up as IPv4.
       address = address.native if address.ipv4_mapped?
       return nil if NOT_PUBLIC.any? { |range| range.include?(address) }
 
       address
-    rescue ArgumentError # not an address
-      nil
     end
 
     # IPv4 addresses are cached one by one, and IPv6 addresses by their /64, the

@@ -40,7 +40,17 @@ class MiddlewareTest < Minitest::Test
     end
     _, info = call(app, "10.0.0.5", "HTTP_FORWARDED" => "for=91.0.0.7", "HTTP_CLIENT_IP" => "8.8.4.4")
     refute_equal "8.8.4.4", info.ip
-    assert_equal ["several_forwarding_headers"], @reported
+    expected = %w[several_forwarding_headers]
+    expected += %w[forwarded_header_not_read no_public_ip] unless reads_forwarded?
+    assert_equal expected, @reported
+  end
+
+  def reads_forwarded? = ActionPack.version >= Gem::Version.new("8.1")
+
+  def test_warns_once_about_a_forwarded_header_rails_does_not_read
+    app = middleware
+    2.times { call(app, "10.0.0.5", "HTTP_FORWARDED" => "for=91.0.0.7") }
+    assert_equal(reads_forwarded? ? [] : ["forwarded_header_not_read"], @reported - ["no_public_ip"])
   end
 
   def test_warns_once_when_a_forwarded_request_has_no_public_address

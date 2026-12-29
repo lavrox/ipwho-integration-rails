@@ -92,6 +92,52 @@ class RailsAppTest < Minitest::Test
     refute_includes response.body, "secret"
   end
 
+  def test_a_live_controllers_refusal_is_private_before_it_is_sent
+    { "/live" => 403, "/live-redirect" => 302 }.each do |path, status|
+      response = get(path)
+      assert_equal [status, "private, no-store"], [response.status, response["Cache-Control"]], path
+      refute_includes response.body, "secret"
+    end
+    assert_equal "secret", get("/live", peer: "10.0.0.1").body
+  end
+
+  def test_a_refusal_is_private_even_where_caching_was_asked_for
+    ["/cached", "/cached-refusal"].each do |path|
+      response = get(path)
+      assert_equal [403, "private, no-store"], [response.status, response["Cache-Control"]], path
+    end
+  end
+
+  def test_an_entry_with_a_port_is_read_not_dropped
+    [
+      ["8.8.4.4, 91.0.0.1:5555", "91.0.0.1"],
+      ["8.8.4.4, [2a02:8100::7]:443", "2a02:8100::7"],
+      ["8.8.4.4, 91.0.0.2, 91.9.9.9:443", "91.0.0.2"] # the CDN, with a port
+    ].each do |forwarded, expected|
+      assert_equal expected, seen("10.0.0.5", "HTTP_X_FORWARDED_FOR" => forwarded).dig("ipwho", "ip"), forwarded
+    end
+    # With a second kind of header too.
+    headers = { "HTTP_X_FORWARDED_FOR" => "8.8.4.4, 91.0.0.3:5555", "HTTP_CLIENT_IP" => "8.8.4.4" }
+    assert_equal "91.0.0.3", seen("10.0.0.5", headers).dig("ipwho", "ip")
+  end
+
+  def test_an_entry_that_is_not_an_address_means_unknown_not_the_one_before_it
+    ["8.8.4.4, unknown", "8.8.4.4, 91.0.0.1:", "8.8.4.4, unknown, 10.0.0.2", "8.8.4.4, 91.0.0.0/8"].each do |forwarded|
+      info = seen("10.0.0.5", "HTTP_X_FORWARDED_FOR" => forwarded)["ipwho"]
+      assert_equal [nil, "no_public_ip"], [info["ip"], info["error"]], forwarded
+    end
+  end
+
+  def test_the_forwarded_header_where_rails_reads_it
+    reads = ActionPack.version >= Gem::Version.new("8.1")
+    { 'for=8.8.4.4, for="91.0.0.1:5555"' => "91.0.0.1", "for=8.8.4.4, for=unknown" => nil,
+      "for=91.0.0.2;proto=https" => "91.0.0.2" }.each do |value, expected|
+      info = seen("10.0.0.5", "HTTP_FORWARDED" => value)["ipwho"]
+      expected = nil unless reads
+      assert_equal [expected, expected ? nil : "no_public_ip"], [info["ip"], info["error"]], value
+    end
+  end
+
   def test_allow_countries_and_an_unknown_country
     assert_equal 200, get("/eu").status
     assert_equal 403, get("/au").status

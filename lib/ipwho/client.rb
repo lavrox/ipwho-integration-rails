@@ -23,6 +23,8 @@ module Ipwho
     # The most lookups running at once, so that a name server or network that
     # hangs can't pile up threads without limit.
     MAX_IN_FLIGHT = 100
+    # How long after its time limit a lookup that has not ended is given up on.
+    GRACE = 0.1
     MISSING_KEY = "ipwho: set IPWHO_API_KEY or config.ipwho.api_key. Free key: https://www.ipwho.org/free-plan"
 
     Entry = Struct.new(:result, :known, :expires, :pending)
@@ -30,13 +32,18 @@ module Ipwho
 
     # One running lookup, which other requests for the address wait on.
     class Pending
-      def initialize
+      # When it should have ended, on the monotonic clock.
+      attr_reader :due
+
+      def initialize(due)
+        @due = due
         @done = Thread::Queue.new
         @result = nil
       end
 
-      def wait
-        @done.pop # returns once closed
+      # The result, or nil if there is none after +seconds+.
+      def wait(seconds)
+        @done.pop(timeout: [seconds, 0].max) # returns at once when closed
         @result
       end
 
@@ -77,6 +84,7 @@ module Ipwho
       @on_error = on_error || method(:log)
       @transport = transport || Transport
       @slots = Thread::SizedQueue.new(MAX_IN_FLIGHT)
+      @pid = Process.pid
       @mutex = Mutex.new
       @cache = {} # oldest first
       @paused_until = 0.0
@@ -115,11 +123,27 @@ module Ipwho
 
     def now = Process.clock_gettime(Process::CLOCK_MONOTONIC)
 
+    # A fork copies the cache but none of the threads that were looking up, so
+    # their slots and unfinished lookups are dropped. Puma's fork_worker forks a
+    # worker that has already served requests.
+    def start_afresh
+      @mutex.synchronize do
+        next if @pid == Process.pid
+
+        @slots = Thread::SizedQueue.new(MAX_IN_FLIGHT)
+        @cache.each_value { |entry| entry.pending = nil }
+        @pid = Process.pid
+      end
+    end
+
     def find(key, ip)
+      start_afresh unless @pid == Process.pid
       entry = waiting = mine = nil
       @mutex.synchronize do
         entry = @cache[key]
-        if entry&.pending
+        # One that is overdue was abandoned (a thread stopped before it could
+        # say so), so it is replaced, not waited for.
+        if entry&.pending && entry.pending.due > now
           waiting = entry.pending # requests that arrive together share one lookup
         elsif entry && entry.expires > now
           return entry.result
@@ -129,13 +153,15 @@ module Ipwho
           return entry&.known || Info.none(@pause_code)
         else
           entry ||= Entry.new(nil, nil, 0.0, nil)
-          entry.pending = mine = Pending.new
+          entry.pending = mine = Pending.new(now + @timeout + GRACE)
           @cache.delete(key)
           @cache[key] = entry
           @cache.delete(@cache.each_key.first) if @cache.size > @max_entries
         end
       end
-      waiting ? waiting.wait : refresh(entry, mine, ip)
+      return refresh(entry, mine, ip) unless waiting
+
+      waiting.wait(waiting.due - now) || entry.known || Info.none("timeout")
     end
 
     def refresh(entry, pending, ip)
@@ -147,9 +173,12 @@ module Ipwho
         @mutex.synchronize do
           entry.known = outcome.info if outcome&.answered
           result = entry.known || outcome&.info || Info.none("network_error")
-          entry.result = result
-          entry.expires = now + (outcome ? outcome.ttl : 0)
-          entry.pending = nil
+          # A lookup that was given up on must not undo the one that replaced it.
+          if entry.pending.equal?(pending)
+            entry.result = result
+            entry.expires = now + (outcome ? outcome.ttl : 0)
+            entry.pending = nil
+          end
         end
         pending.resolve(result)
       end
@@ -208,21 +237,29 @@ module Ipwho
     # the whole call, name lookup included, whatever the transport does.
     def request(ip)
       ends = now + @timeout
-      return ["timeout"] unless @slots.push(true, timeout: @timeout)
+      slots = @slots
+      return ["timeout"] unless slots.push(true, timeout: @timeout)
 
-      worker = Thread.new do
-        Thread.current.report_on_exception = false
-        begin
-          status, body = @transport.call(URI("#{API_URL}#{ip}?get=#{FIELDS}"), @headers.call, @timeout)
-          [Integer(status), body]
-        rescue Timeout::Error, Errno::ETIMEDOUT
-          ["timeout"]
-        rescue StandardError
-          # The error is not passed on: it could carry request details.
-          ["network_error"]
-        ensure
-          @slots.pop
+      worker = nil
+      begin
+        worker = Thread.new do
+          Thread.current.report_on_exception = false
+          begin
+            status, body = @transport.call(URI("#{API_URL}#{ip}?get=#{FIELDS}"), @headers.call, @timeout)
+            [Integer(status), body]
+          rescue Timeout::Error, Errno::ETIMEDOUT
+            ["timeout"]
+          rescue StandardError
+            # The error is not passed on: it could carry request details.
+            ["network_error"]
+          ensure
+            slots.pop
+          end
         end
+      rescue ThreadError # no more threads can be started
+        return ["network_error"]
+      ensure
+        slots.pop unless worker
       end
       # A thread that is too slow is left to end on its own timeouts. Its slot
       # stays taken until it does.

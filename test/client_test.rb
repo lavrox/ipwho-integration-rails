@@ -261,4 +261,71 @@ class ClientTest < Minitest::Test
     assert second.join(2), "the second request never returned"
     assert_equal "network_error", second.value.error
   end
+
+  def seconds
+    started = Process.clock_gettime(Process::CLOCK_MONOTONIC)
+    yield
+    Process.clock_gettime(Process::CLOCK_MONOTONIC) - started
+  end
+
+  def test_an_abandoned_lookup_is_waited_for_briefly_then_replaced
+    subject = client(timeout: 0.2)
+    # What a thread stopped just after announcing its lookup leaves behind.
+    subject.define_singleton_method(:refresh) { |*| raise "stopped" }
+    assert_raises(RuntimeError) { subject.lookup("91.0.0.1") }
+    subject.singleton_class.send(:remove_method, :refresh)
+
+    info = nil
+    assert_operator seconds { info = subject.lookup("91.0.0.1") }, :<, 1
+    assert_equal ["timeout", "91.0.0.1"], [info.error, info.ip]
+    sleep 0.4
+    assert_equal "DE", subject.lookup("91.0.0.1").country_code
+  end
+
+  def test_when_no_thread_can_be_started_the_request_goes_on_and_no_slot_is_lost
+    subject = client(timeout: 0.2)
+    errors = nil
+    begin
+      Thread.define_singleton_method(:new) { |*, &_| raise ThreadError, "can't create Thread" }
+      errors = (1..150).map { |i| subject.lookup("91.0.3.#{i}").error }
+    ensure
+      Thread.singleton_class.send(:remove_method, :new)
+    end
+    assert_equal ["network_error"], errors.uniq
+    assert_equal "DE", subject.lookup("91.0.0.1").country_code
+  end
+
+  def test_a_forked_process_starts_with_free_slots_and_nothing_pending
+    parent = Process.pid
+    release = Thread::Queue.new
+    api = FakeApi.new do
+      release.pop if Process.pid == parent
+      [200, GERMANY.b]
+    end
+    subject = client(api, timeout: 3)
+    threads = Array.new(100) { |i| Thread.new { subject.lookup("91.0.2.#{i + 1}") } }
+    200.times do
+      break if api.calls.size == 100
+
+      sleep 0.01
+    end
+    assert_equal 100, api.calls.size
+
+    reader, writer = IO.pipe
+    child = fork do
+      reader.close
+      same = subject.lookup("91.0.2.1") # was being looked up
+      other = subject.lookup("91.0.4.1") # needs a slot
+      writer.write("#{same.country_code} #{other.country_code}")
+      writer.close
+      exit!(0)
+    end
+    writer.close
+    assert_equal "DE DE", reader.read
+    Process.wait(child)
+  ensure
+    release&.close
+    threads&.each(&:join)
+    reader&.close
+  end
 end

@@ -52,9 +52,20 @@ module Ipwho
       end
       return unless rule.refuses?(info.country_code)
 
+      # Before anything renders: in an ActionController::Live action, rendering
+      # sends the headers at once.
+      keep_ipwho_refusal_private
       instance_exec(&rule.with) if rule.with
       # A before_action that renders stops the request. One that doesn't would let it through.
       render plain: Rule::MESSAGE, status: rule.status unless performed?
+      # Again, in case with: set caching of its own.
+      keep_ipwho_refusal_private
+    end
+
+    def keep_ipwho_refusal_private
+      return if response.committed? # the headers are gone
+
+      response.cache_control.clear # what expires_in and the like had set
       response.headers["Cache-Control"] = "private, no-store"
     end
   end
