@@ -5,7 +5,7 @@ require "test_helper"
 class RailsAppTest < Minitest::Test
   def seen(peer, headers = {})
     response = get("/", peer: peer, headers: headers)
-    assert_equal 200, response.status, response.body
+    assert_equal 200, response.status, "#{headers} from #{peer}: #{APP_LOG.string.lines.first(30).join}"
     JSON.parse(response.body)
   end
 

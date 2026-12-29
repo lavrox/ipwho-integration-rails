@@ -11,6 +11,7 @@ require "action_view/railtie"
 require "ipwho-rails"
 require "minitest/autorun"
 require "rack/mock"
+require "stringio"
 
 # A reply captured from GET /ip/91.0.0.1?get=geoLocation,timezone,currency,security
 GERMANY = File.read(File.join(__dir__, "reply-91.0.0.1.json"), encoding: "UTF-8")
@@ -36,6 +37,8 @@ class FakeApi
 end
 
 APP_API = FakeApi.new
+# What Rails logs as an error, shown when a request in a test fails.
+APP_LOG = StringIO.new
 
 class DummyApp < Rails::Application
   config.root = File.join(__dir__, "dummy")
@@ -43,7 +46,8 @@ class DummyApp < Rails::Application
   config.eager_load = false
   config.secret_key_base = "0" * 64
   config.hosts.clear
-  config.logger = Logger.new(IO::NULL)
+  config.logger = Logger.new(APP_LOG)
+  config.log_level = :error
   config.action_dispatch.show_exceptions = :all
   config.consider_all_requests_local = false
   # A CDN that connects from public addresses, as the README shows it.
