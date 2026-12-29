@@ -51,23 +51,21 @@ module Ipwho
       [remote_ip(request), false]
     end
 
-    # request.remote_ip raises when Client-Ip and the forwarding header disagree,
-    # which any visitor can bring about. Giving no address then would let them
-    # become "unknown" and pass the country rules, so Rails is asked again
-    # without that check: it reads the forwarding header, which your proxy
-    # writes, before Client-Ip.
+    # Rails' request.remote_ip, except when a request has more than one kind of
+    # forwarding header. A visitor can add one next to the one your proxy
+    # writes; Rails then raises, or in some releases believes the visitor. So
+    # that neither happens here, X-Forwarded-For is the one read.
     def remote_ip(request)
-      begin
-        return request.remote_ip
-      rescue ActionDispatch::RemoteIp::IpSpoofAttackError
-        # Handled below, so that on_error is not called with this error in hand.
-      end
-      @client.warn_once("conflicting_forwarding_headers",
-                        "Client-Ip and the forwarding header of a request disagree. " \
-                        "If your proxy does not set Client-Ip, have it remove the header.")
-      proxies = configured_proxies
-      proxies = ActionDispatch::RemoteIp::TRUSTED_PROXIES if proxies.blank?
-      ActionDispatch::RemoteIp::GetIp.new(request, false, proxies).to_s
+      forwarded_for, forwarded, client_ip =
+        request.env.values_at("HTTP_X_FORWARDED_FOR", "HTTP_FORWARDED", "HTTP_CLIENT_IP")
+      return request.remote_ip unless (forwarded_for && (forwarded || client_ip)) || (forwarded && client_ip)
+
+      @client.warn_once("several_forwarding_headers",
+                        "a request has more than one kind of forwarding header, so only X-Forwarded-For " \
+                        "(or Forwarded, without one) was read. Have your proxy remove the ones it does not write.")
+      kept = request.env.except("HTTP_CLIENT_IP", *("HTTP_FORWARDED" if forwarded_for))
+      proxies = configured_proxies.presence || ActionDispatch::RemoteIp::TRUSTED_PROXIES
+      ActionDispatch::RemoteIp::GetIp.new(ActionDispatch::Request.new(kept), false, proxies).to_s
     end
 
     def trusted_proxy?(peer)

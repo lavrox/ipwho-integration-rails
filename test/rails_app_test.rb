@@ -53,19 +53,19 @@ class RailsAppTest < Minitest::Test
     assert_equal "no_public_ip", seen("10.0.0.5").dig("ipwho", "error")
   end
 
-  def test_which_forwarding_header_rails_reads_first
-    headers = { "HTTP_X_FORWARDED_FOR" => "91.0.0.1", "HTTP_FORWARDED" => "for=8.8.4.4" }
-    # Said in the README: Rails 8.1 reads Forwarded before X-Forwarded-For.
-    expected = Rails.gem_version >= Gem::Version.new("8.1") ? "8.8.4.4" : "91.0.0.1"
-    assert_equal expected, seen("10.0.0.5", headers).dig("ipwho", "ip")
-
-    priority = Rack::Request.forwarded_priority
-    begin
-      Rack::Request.forwarded_priority = [:x_forwarded] # the README's setting
-      assert_equal "91.0.0.1", seen("10.0.0.5", headers).dig("ipwho", "ip")
-    ensure
-      Rack::Request.forwarded_priority = priority
+  def test_behind_a_proxy_a_visitors_extra_headers_change_nothing
+    [
+      { "HTTP_FORWARDED" => "for=8.8.4.4" },
+      { "HTTP_FORWARDED" => "for=10.0.0.9" },
+      { "HTTP_CLIENT_IP" => "8.8.4.4" },
+      { "HTTP_FORWARDED" => "for=8.8.4.4", "HTTP_CLIENT_IP" => "8.8.4.4" }
+    ].each do |extra|
+      info = seen("10.0.0.5", extra.merge("HTTP_X_FORWARDED_FOR" => "91.0.0.1"))["ipwho"]
+      assert_equal ["91.0.0.1", nil], [info["ip"], info["error"]], extra.inspect
     end
+    # Said in the README: Rails itself refuses headers that disagree.
+    headers = { "HTTP_X_FORWARDED_FOR" => "91.0.0.1", "HTTP_CLIENT_IP" => "8.8.4.4" }
+    assert_equal "refused", seen("10.0.0.5", headers)["remote_ip"]
   end
 
   def test_block_countries

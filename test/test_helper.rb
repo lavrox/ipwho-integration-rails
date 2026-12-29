@@ -60,12 +60,20 @@ end
 DummyApp.initialize!
 
 class PagesController < ActionController::Base
-  def home = render(json: { ipwho: request.ipwho, remote_ip: request.remote_ip })
+  def home = render(json: { ipwho: request.ipwho, remote_ip: rails_remote_ip })
 
   def view = render(inline: "<%= ipwho.country_code %> <%= ipwho.eu? %>")
 
   def socket = render(plain: "secret")
   block_countries "DE", only: :socket
+
+  private
+
+  def rails_remote_ip
+    request.remote_ip
+  rescue ActionDispatch::RemoteIp::IpSpoofAttackError
+    "refused"
+  end
 end
 
 class ShopController < ActionController::Base

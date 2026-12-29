@@ -32,13 +32,15 @@ class MiddlewareTest < Minitest::Test
     assert_equal 1, api.calls.size
   end
 
-  def test_a_visitor_cannot_become_unknown_with_a_conflicting_header
+  def test_extra_forwarding_headers_do_not_raise_or_hide_the_visitor
     app = ActionDispatch::RemoteIp.new(middleware)
-    2.times do
-      error, info = call(app, "10.0.0.5", "HTTP_X_FORWARDED_FOR" => "91.0.0.1", "HTTP_CLIENT_IP" => "8.8.4.4")
-      assert_equal ["", "91.0.0.1"], [error, info.ip]
+    [{ "HTTP_CLIENT_IP" => "8.8.4.4" }, { "HTTP_FORWARDED" => "for=8.8.4.4" }].each do |extra|
+      error, info = call(app, "10.0.0.5", extra.merge("HTTP_X_FORWARDED_FOR" => "91.0.0.1"))
+      assert_equal ["", "91.0.0.1"], [error, info.ip], extra.inspect
     end
-    assert_equal ["conflicting_forwarding_headers"], @reported
+    _, info = call(app, "10.0.0.5", "HTTP_FORWARDED" => "for=91.0.0.7", "HTTP_CLIENT_IP" => "8.8.4.4")
+    refute_equal "8.8.4.4", info.ip
+    assert_equal ["several_forwarding_headers"], @reported
   end
 
   def test_warns_once_when_a_forwarded_request_has_no_public_address

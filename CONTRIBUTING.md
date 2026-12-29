@@ -16,7 +16,7 @@ CI (`.github/workflows/ci.yml`) runs the tests with Rails 8.0 and 8.1, then the 
 
 `test/reply-91.0.0.1.json` is a reply captured from the live API.
 
-The middleware relies on two Rails internals that the tests cover: `ActionDispatch::RemoteIp::TRUSTED_PROXIES` and `ActionDispatch::RemoteIp::GetIp`. Run the tests against each new Rails release.
+The middleware relies on two Rails internals that the tests cover: `ActionDispatch::RemoteIp::TRUSTED_PROXIES` and `ActionDispatch::RemoteIp::GetIp`. Run the tests against each new Rails release, patch releases included: Rails 8.1.4.1 changed how forwarding headers are checked.
 
 ## Publishing to RubyGems
 

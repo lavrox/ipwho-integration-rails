@@ -110,7 +110,7 @@ The app boots without a key, so that assets can be precompiled without secrets. 
 
 ## Behind a proxy
 
-The middleware uses Rails' [`request.remote_ip`](https://api.rubyonrails.org/classes/ActionDispatch/RemoteIp.html), with one difference. Rails reads `X-Forwarded-For` before the connection's own address, so with no proxy in front, a visitor could choose their address. The middleware only takes `remote_ip` when the connection comes from a private or local address or from a proxy in `config.action_dispatch.trusted_proxies`. Otherwise it uses the connection's own address.
+The middleware uses Rails' [`request.remote_ip`](https://api.rubyonrails.org/classes/ActionDispatch/RemoteIp.html), with two differences. First: Rails reads `X-Forwarded-For` before the connection's own address, so with no proxy in front, a visitor could choose their address. The middleware only takes `remote_ip` when the connection comes from a private or local address or from a proxy in `config.action_dispatch.trusted_proxies`. Otherwise it uses the connection's own address.
 
 A proxy on your private network needs no setting. For a proxy or CDN that connects from public addresses, add its ranges, keeping Rails' own list:
 
@@ -122,12 +122,9 @@ config.action_dispatch.trusted_proxies =
 
 Until you do, you get no country, or the proxy's country, with no error for the latter. Trust too much, and a visitor can choose their own address and get past your rules.
 
-**Rails 8.1 reads the `Forwarded` header before `X-Forwarded-For`.** If your proxy sets `X-Forwarded-For` but passes a visitor's `Forwarded` header through, the visitor can choose their address. Have the proxy remove the header, or tell Rack not to read it:
+**Your proxy must write `X-Forwarded-For`** (adding to what is there), not only `X-Real-IP`: Rails does not read `X-Real-IP`, and would take an `X-Forwarded-For` that the visitor sent.
 
-```ruby
-# config/initializers/ipwho.rb
-Rack::Request.forwarded_priority = [:x_forwarded] # the X-Forwarded-* headers are still read
-```
+Second: a visitor can send `Forwarded` or `Client-Ip` next to the header your proxy writes. The gem then reads `X-Forwarded-For`. Rails itself raises `ActionDispatch::RemoteIp::IpSpoofAttackError` where your app reads `request.remote_ip` for a request whose headers disagree. If your proxy writes `Forwarded` instead of `X-Forwarded-For`, have it remove any `X-Forwarded-For` a visitor sends.
 
 On a host that puts the address in its own header, set `client_ip`:
 
