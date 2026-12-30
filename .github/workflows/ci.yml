@@ -1,0 +1,28 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.3', '3.4', '4.0']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+      # A real Rails app against a stand-in API. No API key, no calls to ipwho.org.
+      - name: Rails 8.1
+        run: bundle install && bundle exec rake test
+      - name: Rails 8.0
+        env:
+          RAILS_VERSION: '8.0'
+        run: rm Gemfile.lock && bundle install && bundle exec rake test
+      - name: build the gem, install it and run the example app from it
+        run: scripts/check-install.sh
